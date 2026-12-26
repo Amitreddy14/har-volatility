@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HAR volatility forecast</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f6f6f4; --surface: #ffffff; --ink: #191919; --muted: #666666; --rule: #e2e2de;
+  --har: #257de0; --garch: #f47230; --observed: #b9b9b4;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #111111; --surface: #191919; --ink: #efefef; --muted: #9c9c9c; --rule: #333333;
+    --har: #338ced; --garch: #e76624; --observed: #5c5c5c;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink);
+  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 980px; margin: 0 auto; padding: 32px 16px 56px; }
+h1 { font-size: 1.6rem; line-height: 1.2; margin: 0 0 4px; }
+h2 { font-size: 1.1rem; margin: 0 0 4px; }
+p { margin: 0 0 12px; max-width: 68ch; }
+.muted { color: var(--muted); font-size: .9rem; }
+.controls { display: flex; flex-wrap: wrap; gap: 16px; margin: 20px 0 16px; }
+label { font-size: .9rem; color: var(--muted); }
+select { font: inherit; color: var(--ink); background: var(--surface); margin-left: 6px;
+  border: 1px solid var(--rule); border-radius: 6px; padding: 6px 8px; }
+section { background: var(--surface); border: 1px solid var(--rule); border-radius: 8px;
+  padding: 20px; margin-bottom: 16px; }
+.hero { font-size: 3rem; line-height: 1.1; font-weight: 650; }
+.legend { display: flex; flex-wrap: wrap; gap: 16px; font-size: .9rem; margin: 8px 0; }
+.key { display: inline-block; width: 18px; height: 0; border-top: 2px solid; margin-right: 6px;
+  vertical-align: middle; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: .92rem;
+  font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 7px 10px; border-bottom: 1px solid var(--rule);
+  white-space: nowrap; }
+th:first-child, td:first-child { text-align: left; padding-left: 0; }
+th { font-weight: 600; color: var(--muted); }
+#chart { position: relative; }
+svg { display: block; width: 100%; height: 300px; touch-action: pan-y; }
+svg text { fill: var(--muted); font-size: 12px; }
+svg:focus-visible, select:focus-visible { outline: 2px solid var(--har); outline-offset: 2px; }
+#tip { position: absolute; top: 4px; pointer-events: none; background: var(--surface);
+  border: 1px solid var(--rule); border-radius: 6px; padding: 6px 10px; font-size: .85rem;
+  white-space: nowrap; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Tomorrow's volatility, from the last day, week and month</h1>
+  <p class="muted">Corsi's HAR model on log Parkinson variance, scored out of sample against GARCH.</p>
+
+  <div class="controls">
+    <label>Asset<select id="asset"></select></label>
+    <label>Chart range<select id="range">
+      <option value="126">6 months</option>
+      <option value="252" selected>1 year</option>
+      <option value="756">3 years</option>
+    </select></label>
+  </div>
+
+  <section>
+    <h2>Forecast for the next session</h2>
+    <div class="hero" id="hero"></div>
+    <p class="muted" id="heroNote"></p>
+    <div class="scroll"><table id="inputs"></table></div>
+  </section>
+
+  <section>
+    <h2>Forecasts against what happened</h2>
+    <div class="legend">
+      <span><i class="key" style="border-color:var(--har)"></i>HAR</span>
+      <span><i class="key" style="border-color:var(--garch)"></i>GARCH(1,1)</span>
+      <span><i class="key" style="border-color:var(--observed)"></i>Observed (daily range)</span>
+    </div>
+    <div id="chart"><svg id="svg" tabindex="0" role="img"
+      aria-label="HAR and GARCH volatility forecasts against observed volatility"></svg>
+      <div id="tip" hidden></div></div>
+    <p class="muted">Annualized, open to close. Each forecast was made the evening before the day it
+      is plotted on. One day's range is a noisy reading, so expect forecasts to be smoother.</p>
+  </section>
+
+  <section>
+    <h2 id="scoreTitle"></h2>
+    <p class="muted" id="scoreNote"></p>
+    <div class="scroll"><table id="scores"></table></div>
+  </section>
+
+  <section>
+    <h2>Every asset: where does HAR's advantage come from?</h2>
+    <p class="muted">GARCH sees one return a day, while HAR sees the day's high and low. Range GARCH is
+      GARCH given the same high and low, so it separates better data from a better model. Cells show
+      how much lower HAR's average QLIKE loss is, with the Diebold-Mariano p-value.</p>
+    <div class="scroll"><table id="all"></table></div>
+  </section>
+
+  <p class="muted">Educational project, not investment advice. Prices come from Yahoo Finance.
+    <a href="results.json" style="color:inherit">Download every number as JSON</a>.</p>
+</main>
+
+<script id="data" type="application/json">__DATA__</script>
+<script>
+const { assets, settings } = JSON.parse(document.getElementById("data").textContent);
+const $ = id => document.getElementById(id);
+const NAMES = { har: "HAR (log)", har_raw: "HAR (raw variance)", range_garch: "Range GARCH",
+  garch: "GARCH(1,1)", gjr_garch: "GJR-GARCH", ewma: "EWMA (0.94)", last_day: "Same as today" };
+const pct = v => (100 * v).toFixed(1) + "%";
+const p = v => v < 0.001 ? "p < 0.001" : "p = " + v.toFixed(3);
+const day = s => new Date(s + "T00:00Z").toLocaleDateString("en-GB",
+  { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+
+function fill(table, head, rows) {
+  const line = (cells, tag) => {
+    const tr = document.createElement("tr");
+    for (const c of cells) tr.appendChild(document.createElement(tag)).textContent = c;
+    return tr;
+  };
+  const thead = document.createElement("thead"), tbody = document.createElement("tbody");
+  thead.append(line(head, "th"));
+  tbody.append(...rows.map(r => line(r, "td")));
+  table.replaceChildren(thead, tbody);
+}
+
+let view;  // geometry of the current chart, used by the pointer and keyboard handlers
+
+function drawChart(asset) {
+  const svg = $("svg"), h = asset.history, n = Math.min(+$("range").value, h.date.length);
+  const cut = a => a.slice(-n);
+  const s = { date: cut(h.date), observed: cut(h.observed), har: cut(h.har), garch: cut(h.garch) };
+  const W = svg.clientWidth || 900, H = 300, L = 40, R = 8, T = 10, B = 26;
+  const top = Math.max(...s.observed, ...s.har, ...s.garch);
+  const step = [.05, .1, .2, .25, .5, 1].find(q => top / q <= 6) || 2;
+  const max = Math.ceil(top / step) * step;
+  const x = i => L + i * (W - L - R) / (n - 1), y = v => H - B - v / max * (H - T - B);
+  const el = (name, attrs, text) => {
+    const e = document.createElementNS("http://www.w3.org/2000/svg", name);
+    for (const k in attrs) e.setAttribute(k, attrs[k]);
+    if (text) e.textContent = text;
+    return svg.appendChild(e);
+  };
+  svg.replaceChildren();
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  for (let v = 0; v <= max + 1e-9; v += step) {
+    el("line", { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: "var(--rule)" });
+    el("text", { x: L - 6, y: y(v) + 4, "text-anchor": "end" }, Math.round(v * 100) + "%");
+  }
+  const ticks = W < 560 ? 3 : 5;
+  for (let k = 0; k < ticks; k++) {
+    const i = Math.round(k * (n - 1) / (ticks - 1));
+    const label = new Date(s.date[i] + "T00:00Z").toLocaleDateString("en-GB",
+      { month: "short", year: "numeric", timeZone: "UTC" });
+    el("text", { x: x(i), y: H - 6, "text-anchor": k === 0 ? "start" : k === ticks - 1 ? "end" : "middle" }, label);
+  }
+  for (const [key, width] of [["observed", 1], ["garch", 2], ["har", 2]]) {
+    let d = "", pen = "M";
+    s[key].forEach((v, i) => {
+      if (v === null) { pen = "M"; return; }
+      d += pen + x(i).toFixed(1) + " " + y(v).toFixed(1); pen = "L";
+    });
+    el("path", { d, fill: "none", stroke: `var(--${key})`, "stroke-width": width, "stroke-linejoin": "round" });
+  }
+  const hair = el("line", { y1: T, y2: H - B, stroke: "var(--muted)", visibility: "hidden" });
+  view = { s, n, W, L, R, x, hair, i: n - 1 };
+  hide();
+}
+
+function show(i) {
+  const { s, n, W, x, hair } = view, tip = $("tip");
+  view.i = i = Math.max(0, Math.min(n - 1, i));
+  hair.setAttribute("x1", x(i)); hair.setAttribute("x2", x(i));
+  hair.setAttribute("visibility", "visible");
+  const head = document.createElement("div");
+  head.textContent = day(s.date[i]);
+  tip.replaceChildren(head, ...[["har", "HAR"], ["garch", "GARCH"], ["observed", "Observed"]].map(([k, name]) => {
+    const row = document.createElement("div"), key = document.createElement("i"), b = document.createElement("b");
+    key.className = "key"; key.style.borderColor = `var(--${k})`;
+    b.textContent = s[k][i] === null ? "n/a" : pct(s[k][i]);
+    row.append(key, b, " " + name);
+    return row;
+  }));
+  tip.hidden = false;
+  const left = x(i) + 12;
+  tip.style.left = Math.max(0, left + tip.offsetWidth > W ? x(i) - 12 - tip.offsetWidth : left) + "px";
+}
+function hide() { $("tip").hidden = true; view.hair.setAttribute("visibility", "hidden"); }
+
+function render() {
+  const a = assets[$("asset").value], next = a.next_session_vol, har = a.har;
+  $("hero").textContent = pct(next.har);
+  $("heroNote").textContent = `Annualized volatility for ${a.symbol} in the session after ${day(a.as_of)}. ` +
+    `That is a typical open-to-close move of about ${(100 * next.har / Math.sqrt(252)).toFixed(2)}%. ` +
+    `GARCH says ${pct(next.garch)}.`;
+  fill($("inputs"), ["Input", "Volatility", "Weight in the regression", "Standard error"],
+    [["daily", "Last day"], ["weekly", "Last 5 days"], ["monthly", "Last 22 days"]].map(([k, name]) =>
+      [name, pct(har.input_vol[k]), har.coefficients[k].toFixed(2), har.standard_errors[k].toFixed(2)]));
+  drawChart(a);
+  $("scoreTitle").textContent = `Out-of-sample scores for ${a.symbol}`;
+  $("scoreNote").textContent = `${a.test_days.toLocaleString("en")} one-day forecasts since ${day(a.test_start)}, ` +
+    `refitted every ${settings.refit} days on the previous ${settings.window}. Lower loss is better. ` +
+    `A t-statistic above 2 means HAR's lead over that model is unlikely to be luck, and below -2 means the reverse.`;
+  fill($("scores"), ["Model", "QLIKE loss", "Error, vol points", "HAR's lead (t)", "In 90% confidence set"],
+    Object.entries(a.scores).sort((m, q) => m[1].qlike - q[1].qlike).map(([k, v]) =>
+      [NAMES[k], v.qlike.toFixed(3), v.vol_rmse.toFixed(2),
+       v.har_vs_model ? v.har_vs_model.statistic.toFixed(1) : "–", v.in_confidence_set ? "Yes" : "No"]));
+}
+
+assets.forEach((a, i) => $("asset").add(new Option(a.symbol, i)));
+const lead = (a, k) => {
+  const gain = 1 - a.scores.har.qlike / a.scores[k].qlike;
+  return `${gain >= 0 ? "" : "−"}${Math.abs(100 * gain).toFixed(1)}%  (${p(a.scores[k].har_vs_model.p_value)})`;
+};
+fill($("all"), ["Asset", "vs GARCH(1,1)", "vs GJR-GARCH", "vs Range GARCH"],
+  assets.map(a => [a.symbol, lead(a, "garch"), lead(a, "gjr_garch"), lead(a, "range_garch")]));
+
+const nearest = e => {
+  const { L, R, W, n } = view, box = $("svg").getBoundingClientRect();
+  return Math.round((e.clientX - box.left - L) / (W - L - R) * (n - 1));
+};
+$("svg").addEventListener("pointermove", e => show(nearest(e)));
+$("svg").addEventListener("pointerdown", e => show(nearest(e)));
+$("svg").addEventListener("pointerleave", hide);
+$("svg").addEventListener("focus", () => show(view.i));
+$("svg").addEventListener("blur", hide);
+$("svg").addEventListener("keydown", e => {
+  const move = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+  if (move) { e.preventDefault(); show(view.i + move * (e.shiftKey ? 20 : 1)); }
+});
+$("asset").addEventListener("change", render);
+$("range").addEventListener("change", render);
+addEventListener("resize", () => drawChart(assets[$("asset").value]));
+render();
+</script>
+</body>
+</html>
