@@ -1,0 +1,56 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "harvol"
+version = "1.0.0"
+description = "Next-day volatility forecasting with Corsi's HAR model, tested out of sample against GARCH"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "arch>=8.0",
+    "numpy>=2.0",
+    "pandas>=2.2",
+    "scipy>=1.14",
+]
+
+[project.scripts]
+harvol = "harvol.cli:main"
+
+[dependency-groups]
+dev = [
+    "mypy>=1.15",
+    "pandas-stubs",
+    "pytest>=8.3",
+    "pytest-cov>=6.0",
+    "ruff>=0.11",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/harvol"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers"
+filterwarnings = ["error::RuntimeWarning"]
+
+[tool.coverage.run]
+source = ["harvol"]
+branch = true
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "N", "SIM", "PT", "RUF", "NPY", "PD"]
+
+[tool.mypy]
+packages = ["harvol"]
+strict = true
+warn_return_any = false  # numpy ufuncs on pandas objects are typed as Any
+
+[[tool.mypy.overrides]]
+module = ["arch.*", "scipy.*"]
+ignore_missing_imports = true
